@@ -43,6 +43,23 @@ coverpoints:
       If Zca is supported, expect a instruction fetch page fault.
       See cp_misaligned_load_page_fault_s about possible MTVAL outcomes.
     bins: 2 bins
+  - name: |-
+      cp_misaligned_load_af_s
+      cp_misaligned_store_af_s
+    goal: Access fault on each part of a misaligned access
+    description: |-
+      Only on harts with MISALIGNED_LDST that split a misaligned access at the page boundary and translate each part
+      separately.  In a separate test file, access the word at offset 0xFFE with the first page, then with the
+      second page, mapped to RVMODEL_ACCESS_FAULT_ADDRESS_LOAD or RVMODEL_ACCESS_FAULT_ADDRESS_STORE.  The ACT
+      contract guarantees an access fault only in the 128 bytes at that address, so an access is generated only when
+      the faulting part lies in that region.  With F the macro value, the first part qualifies when (F & 0xFFF) is in
+      [0xF7F, 0xFFE], and the second part when (F & 0xFFF) is 0, or at least 0xF81 with the second page mapped to
+      F + 0x1000.  Cases the contract does not guarantee are not generated, and their bins remain uncovered.
+    expectation:
+      The part in the faulting page raises a load access fault (5) or store/AMO access fault (7).  stval is the
+      address of the faulting part on harts that report a virtual address in stval, and 0 otherwise.  A faulting
+      load leaves rd unchanged.  A store may or may not have made the part in the mapped page visible.
+    bins: S x {lw, sw} x address offset 0xFFE x {first part, second part}, with stval naming the faulting part or 0 as the hart declares
   - heading: The following coverpoints should be exercised in user mode
   - name: cp_instr_page_fault_u
     goal: Instruction Page Fault
@@ -59,3 +76,10 @@ coverpoints:
       cp_misaligned_priority_fetch_u
     goal: Priority of exceptions
     description: Attempt lw and sw and fetch from memory location causing {access fault and page fault}, {page fault and misaligned}, {access fault, page fault, misaligned}
+  - name: |-
+      cp_misaligned_load_af_u
+      cp_misaligned_store_af_u
+    goal: Access fault on each part of a misaligned access
+    description: Same as cp_misaligned_load_af_s and cp_misaligned_store_af_s, with the accesses made in U-mode.
+    expectation: Same as cp_misaligned_load_af_s and cp_misaligned_store_af_s.
+    bins: U x {lw, sw} x address offset 0xFFE x {first part, second part}, with stval naming the faulting part or 0 as the hart declares

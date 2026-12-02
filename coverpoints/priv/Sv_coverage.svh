@@ -1475,6 +1475,10 @@ covergroup Sv_Exceptions_cg with function sample(ins_t ins);
         d_phys_address_nonexistent_load: coverpoint ((64'(ins.current.phys_adr_d) - 64'(`RVMODEL_ACCESS_FAULT_ADDRESS_LOAD)) < 64'd128) {
             // auto fill 1/0 for the physical address being valid
         }
+        load_access_fault: coverpoint (get_csr_field(ins.hart, ins.issue, `SAMPLE_AFTER, CSR_SCAUSE, "code") == `UDB_MXLEN'(LOAD_ACCESS_FAULT))
+            iff (ins.current.csr_wb[CSR_SCAUSE]) {
+            bins access_fault = {1'b1};
+        }
         cp_misaligned_priority_load_s:   cross priv_mode_s, lw, d_virt_adr_misaligned, d_page_table_entry_invalid, d_phys_address_nonexistent_load {
             `ifdef UDB_MISALIGNED_LDST_EXCEPTION_PRIORITY_HIGH
                 `ifndef UDB_MISALIGNED_LDST
@@ -1496,6 +1500,10 @@ covergroup Sv_Exceptions_cg with function sample(ins_t ins);
         // Accesses land at an offset into the faulting region, which is at least 128 bytes
         d_phys_address_nonexistent_store: coverpoint ((64'(ins.current.phys_adr_d) - 64'(`RVMODEL_ACCESS_FAULT_ADDRESS_STORE)) < 64'd128) {
             // auto fill 1/0 for the physical address being valid
+        }
+        store_access_fault: coverpoint (get_csr_field(ins.hart, ins.issue, `SAMPLE_AFTER, CSR_SCAUSE, "code") == `UDB_MXLEN'(STORE_AMO_ACCESS_FAULT))
+            iff (ins.current.csr_wb[CSR_SCAUSE]) {
+            bins access_fault = {1'b1};
         }
         cp_misaligned_priority_store_s:  cross priv_mode_s, sw, d_virt_adr_misaligned, d_page_table_entry_invalid, d_phys_address_nonexistent_store {
             `ifdef UDB_MISALIGNED_LDST_EXCEPTION_PRIORITY_HIGH
@@ -1531,6 +1539,71 @@ covergroup Sv_Exceptions_cg with function sample(ins_t ins);
                 ignore_bins misaligned_target = binsof(i_virt_adr_misaligned.misaligned);
             `endif
         }
+    `endif
+
+    // Accesses that straddle a page boundary.  Only a hart that performs the access in parts and translates each
+    // part separately reaches the second page, so these coverpoints are compiled only for such a hart.
+    `ifdef UDB_MISALIGNED_LDST
+        `ifdef UDB_MISALIGNED_SPLIT_STRATEGY_SEQUENTIAL_BYTES
+            // A 4-byte access at this offset covers the last halfword of a page and the first halfword of the next
+            straddle_page_end: coverpoint ins.current.virt_adr_d[11:0] {
+                type_option.weight = 0;
+                bins page_end = {12'hFFE};
+            }
+            // Which page faults is independent of stval.  The test sets PTE bit 8 (RSW[0], reserved for supervisor
+            // software and ignored by hardware) on the second page, so pte_d, the PTE of the faulting page, identifies
+            // the part.  Both bins stay reachable on a hart that reports no virtual address in stval.
+            straddle_fault_part: coverpoint ins.current.pte_d[8] {
+                type_option.weight = 0;
+                bins first  = {1'b0};
+                bins second = {1'b1};
+            }
+            // stval is the address of the part that faulted: the access address for a fault in the first page, or the
+            // start of the second page.  A hart that reports no virtual address in stval reports 0.  Each coverpoint
+            // takes the form the hart declares; a value the declaration does not allow hits no bin.
+            `ifdef UDB_REPORT_VA_IN_STVAL_ON_LOAD_ACCESS_FAULT
+            straddle_stval_load: coverpoint (get_csr_val(ins.hart, ins.issue, `SAMPLE_AFTER, CSR_STVAL) ==
+                                                 (ins.current.pte_d[8] ? ((ins.current.virt_adr_d | 'hFFF) + 1)
+                                                                       : ins.current.virt_adr_d))
+                iff (ins.current.csr_wb[CSR_SCAUSE]) {
+                type_option.weight = 0;
+                bins correct = {1'b1};
+            }
+            `else
+            straddle_stval_load: coverpoint (get_csr_val(ins.hart, ins.issue, `SAMPLE_AFTER, CSR_STVAL) == 0)
+                iff (ins.current.csr_wb[CSR_SCAUSE]) {
+                type_option.weight = 0;
+                bins not_reported = {1'b1};
+            }
+            `endif
+            `ifdef UDB_REPORT_VA_IN_STVAL_ON_STORE_AMO_ACCESS_FAULT
+            straddle_stval_store: coverpoint (get_csr_val(ins.hart, ins.issue, `SAMPLE_AFTER, CSR_STVAL) ==
+                                                  (ins.current.pte_d[8] ? ((ins.current.virt_adr_d | 'hFFF) + 1)
+                                                                        : ins.current.virt_adr_d))
+                iff (ins.current.csr_wb[CSR_SCAUSE]) {
+                type_option.weight = 0;
+                bins correct = {1'b1};
+            }
+            `else
+            straddle_stval_store: coverpoint (get_csr_val(ins.hart, ins.issue, `SAMPLE_AFTER, CSR_STVAL) == 0)
+                iff (ins.current.csr_wb[CSR_SCAUSE]) {
+                type_option.weight = 0;
+                bins not_reported = {1'b1};
+            }
+            `endif
+            `ifdef RVMODEL_ACCESS_FAULT_ADDRESS_LOAD
+                cp_misaligned_load_af_s: cross priv_mode_s, lw, straddle_page_end, load_access_fault,
+                    straddle_fault_part, straddle_stval_load;
+                cp_misaligned_load_af_u: cross priv_mode_u, lw, straddle_page_end, load_access_fault,
+                    straddle_fault_part, straddle_stval_load;
+            `endif
+            `ifdef RVMODEL_ACCESS_FAULT_ADDRESS_STORE
+                cp_misaligned_store_af_s: cross priv_mode_s, sw, straddle_page_end, store_access_fault,
+                    straddle_fault_part, straddle_stval_store;
+                cp_misaligned_store_af_u: cross priv_mode_u, sw, straddle_page_end, store_access_fault,
+                    straddle_fault_part, straddle_stval_store;
+            `endif
+        `endif
     `endif
 
 endgroup

@@ -50,6 +50,17 @@ _FAULT_ADDRESSES = {
     "Zaamo": (("RVMODEL_ACCESS_FAULT_ADDRESS_AMO", None),),
     "Zalrsc": (("RVMODEL_ACCESS_FAULT_ADDRESS_LRSC", None),),
 }
+# The access must be performed in parts, each translated separately, for the two pages to be observed separately
+_MISALIGNED_PARAMS = ["MISALIGNED_LDST: true", "MISALIGNED_SPLIT_STRATEGY: sequential_bytes"]
+# The two pages of the straddle test.  The word loaded from rvtest_data_1 + 0xFFE consists of the last halfword of
+# the first page and the first halfword of the second page, so its value proves that both pages were read.
+_STRADDLE_DATA = """\
+.p2align 12
+rvtest_data_1:
+.skip 4096 - 4
+.4byte 0x5a5a5a5a
+rvtest_data_2:
+.4byte 0x3c3c3c3c"""
 
 
 @dataclass(frozen=True)
@@ -196,6 +207,111 @@ def _add_access(
         *access,
         "",
     ]
+
+
+def _straddle_case(
+    test_data: TestData,
+    sv: SvMode,
+    regs: SvRegs,
+    mode: str,
+    operation: str,
+    name: str,
+    coverpoint: str,
+    first: tuple[PteFlags | str, str],
+    second: tuple[PteFlags | str, str],
+) -> list[str]:
+    """Map the two pages of one straddle case, then make the access at offset 0xFFE.
+
+    ``first`` and ``second`` are the leaf flags and physical address of the first and second page.
+    """
+    first_flags, first_pa = first
+    second_flags, second_pa = second
+    return [
+        *create_page_mapping(
+            sv, virtual_address="va_data", physical_address=first_pa, leaf_level=0, leaf_flags=first_flags
+        ),
+        *create_page_mapping(
+            sv, virtual_address="(va_data + 0x1000)", physical_address=second_pa, leaf_level=0, leaf_flags=second_flags
+        ),
+        "sfence.vma",
+        "",
+        # add_rwx_test accesses at 20(addr), so 0xFFE - 20 is the last halfword of the page
+        *add_rwx_test(
+            test_data,
+            sv,
+            regs,
+            mode,
+            "va_data",
+            0,
+            name,
+            driver_mode="Smode",
+            address=[f"LI(x{regs.addr}, va_data + 0xfea)"],
+            operations=(operation,),
+            coverpoints={operation: coverpoint},
+            covergroup="Sv_Exceptions_cg",
+        ),
+    ]
+
+
+def _make_straddle_test(test_data: TestData, sv: SvMode, mode: str) -> TestChunk:
+    """Access the word two bytes below the end of a page with one page at an access-fault address.
+
+    A hart that performs a misaligned access byte by byte translates and performs each part separately, so the fault
+    is reported when the part in the faulting page is accessed.  stval is that part's virtual address, or 0 on a hart
+    that does not report a virtual address in stval.
+
+    The ACT contract guarantees an access fault only in the 128 bytes at the macro address, and translation preserves
+    the low 12 bits of an address.  The faulting part is at page base + 0xFFE for a fault in the first page and at
+    page base for a fault in the second, so each case is assembled only when that address is in the guaranteed region.
+    """
+    regs = SvRegs.allocate(test_data)
+    suffix = mode[0].lower()
+    chunk = begin_sv_test(
+        test_data,
+        regs,
+        sv,
+        mode,
+        f"Exceptions_{sv.name}_straddle_{mode}",
+        coverpoint=f"cp_misaligned_load_af_{suffix}, cp_misaligned_store_af_{suffix}",
+    )
+    permissions = PteFlags(user=mode == "Umode")
+    # RSW[0] marks the second page.  Hardware ignores the RSW bits, and coverage reads the faulting page's PTE to
+    # tell which part faulted, because stval may be 0.
+    second_permissions = PteFlags(user=mode == "Umode", extra=("0x100",))
+    for operation in ("load", "store"):
+        fault_address = f"RVMODEL_ACCESS_FAULT_ADDRESS_{operation.upper()}"
+        offset = f"(({fault_address}) & 0xFFF)"
+        coverpoint = f"cp_misaligned_{operation}_af_{suffix}"
+        # With f = F & 0xFFF, the faulting part is at F - f + 0xFFE for a fault in the first page and at F - f for
+        # a fault in the second.  It is in the guaranteed 128 bytes at F when f is in [0xF7F, 0xFFE] for the first
+        # page, and when f is 0 for the second.  For f in [0xF81, 0xFFF], mapping the second page to the next
+        # physical page (F + 0x1000) puts the fault at F - f + 0x1000, in the same region.
+        for name, condition, first, second in (
+            (
+                "af_first",
+                f"defined({fault_address}) && {offset} >= 0xF7F && {offset} <= 0xFFE",
+                (permissions, fault_address),
+                (second_permissions, "rvtest_data_2"),
+            ),
+            (
+                "af_second",
+                f"defined({fault_address}) && {offset} == 0",
+                (permissions, "rvtest_data_1"),
+                (second_permissions, fault_address),
+            ),
+            (
+                "af_second_high",
+                f"defined({fault_address}) && {offset} >= 0xF81",
+                (permissions, "rvtest_data_1"),
+                (second_permissions, f"({fault_address} + 0x1000)"),
+            ),
+        ):
+            lines = _straddle_case(test_data, sv, regs, mode, operation, name, coverpoint, first, second)
+            lines.append("")
+            chunk.code.extend([f"#if {condition}", *lines, "#endif", ""])
+    chunk.raw_data.extend(sv_data(sv, regs, data_region_body=_STRADDLE_DATA))
+    chunk.trap_sigupd_count = trap_sigupd_count(200)
+    return end_sv_test(test_data, regs)
 
 
 def _make_mode_test(
@@ -352,6 +468,28 @@ def make_exceptions_sv32(test_data: TestData) -> list[TestChunk]:
 )
 def make_exceptions_sv39(test_data: TestData) -> list[TestChunk]:
     return make_exception_suite(test_data, SV39, group="Exceptions", operation="rwx", machine_state=False)
+
+
+@add_priv_test_generator(
+    "Sv",
+    required_extensions=["Sv32"],
+    march_extensions=[],
+    extra_defines=["#define BOOT_TO_SMODE"],
+    params=_MISALIGNED_PARAMS,
+)
+def make_straddle_sv32(test_data: TestData) -> list[TestChunk]:
+    return [_make_straddle_test(test_data, SV32, mode) for mode in ("Smode", "Umode")]
+
+
+@add_priv_test_generator(
+    "Sv",
+    required_extensions=["Sv39"],
+    march_extensions=[],
+    extra_defines=["#define BOOT_TO_SMODE"],
+    params=_MISALIGNED_PARAMS,
+)
+def make_straddle_sv39(test_data: TestData) -> list[TestChunk]:
+    return [_make_straddle_test(test_data, SV39, mode) for mode in ("Smode", "Umode")]
 
 
 @add_priv_test_generator(
