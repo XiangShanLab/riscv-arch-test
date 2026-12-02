@@ -1783,17 +1783,20 @@ def insertTemplate(test, signatureWords, name, sew=0, vdsew=0, test_data="", pri
     # a blank line at end of file (which breaks the end-of-file-fixer pre-commit hook).
     writeLine(template.rstrip("\n"))
 
-def writeSIGUPD(inst_ptr, rd):
+def writeSIGUPD(inst_ptr, rd, avoid=()):
     global sigupd_count  # Allow modification of global variable
     sigupd_count += 1    # Increment counter on each call
     str_ptr = "test_" + str(testcase_count) + "_str"
-    # SIGUPD macro convention: tempReg = linkReg - 1. Both must avoid sigReg
-    # and rd. linkReg must come from {5, 8, 14} (the only values the macro
-    # supports given its tempReg layout); pick randomly among the legal options.
+    # SIGUPD macro convention: tempReg = linkReg - 1. Both must avoid sigReg,
+    # rd, and any live registers in `avoid`. linkReg must come from {5, 8, 14}
+    # (the only values the macro supports given its tempReg layout); pick
+    # randomly among the legal options.
+    avoid = set(avoid)
     linkOptions = [lr for lr in (5, 8, 14)
-                   if lr != sigReg and lr - 1 != sigReg and lr != rd and lr - 1 != rd]
+                   if lr != sigReg and lr - 1 != sigReg and lr != rd and lr - 1 != rd
+                   and lr not in avoid and lr - 1 not in avoid]
     if not linkOptions:
-      raise RuntimeError(f"writeSIGUPD: no legal linkReg given sigReg={sigReg} rd={rd}")
+      raise RuntimeError(f"writeSIGUPD: no legal linkReg given sigReg={sigReg} rd={rd} avoid={sorted(avoid)}")
     linkReg = linkOptions[randint(0, len(linkOptions) - 1)]
     tempReg = linkReg - 1
     writeLine(f"RVTEST_SIGUPD(x{sigReg}, x{linkReg}, x{tempReg}, x{rd}, {inst_ptr}, {str_ptr})", f"# store x{rd} in signature")
@@ -2450,8 +2453,12 @@ def finalizeSigupdCount(filename, xlen, flen):
   with open(filename, "w") as fh:
     fh.write(content)
 
-def writeVecTest(instruction, cp, vd, sew, testline, *scalar_registers_used, test=None, rd=None, fd=None, vs1=0, vl=1, sig_lmul = None, sig_whole_register_store = False, load_testline = None, reload_pre_init: list[str] | None = None, reset_vl_post_load: str | None = None, priv = False, testtype="base", masked=False, lmul=1, force_vill=False, pre_instruction_lines=None, post_instruction_lines=None, skip_sigupd=False, vlmax_mask_prod=False, egs=1):
+def writeVecTest(instruction, cp, vd, sew, testline, *scalar_registers_used, test=None, rd=None, fd=None, vs1=0, vl=1, sig_lmul = None, sig_whole_register_store = False, load_testline = None, reload_pre_init: list[str] | None = None, reset_vl_post_load: str | None = None, priv = False, testtype="base", masked=False, lmul=1, force_vill=False, pre_instruction_lines=None, post_instruction_lines=None, skip_sigupd=False, vlmax_mask_prod=False, egs=1, capture_registers=None):
     scalar_registers_used = list(scalar_registers_used)
+    if capture_registers:
+      # Keep caller-captured registers live until their SIGUPD runs: the priv
+      # cleanup below picks its vstart scratch from this set.
+      scalar_registers_used.extend(capture_registers)
 
     # record testcase string (_INST_PTR)
 
@@ -2517,6 +2524,15 @@ def writeVecTest(instruction, cp, vd, sew, testline, *scalar_registers_used, tes
 
     if test in saturating_ins:
       writeSIGUPD_VXSAT(inst_ptr)
+
+    capture_list = list(capture_registers or [])
+    for i, capture_reg in enumerate(capture_list):
+      # Registers the caller filled right after the tested instruction (e.g. the
+      # vstart and destination element of a mid-instruction trap), stored in the
+      # order given so the signature layout matches the reference model. Avoid
+      # the captures still pending: SIGUPD's link/temp registers must not
+      # clobber a register that a later iteration has not stored yet.
+      writeSIGUPD(inst_ptr, capture_reg, avoid=tuple(capture_list[i + 1:]))
 
     if skip_sigupd:
       # Caller (e.g. cp_exceptionsv_indexed) opts out of the per-test data SIGUPD.

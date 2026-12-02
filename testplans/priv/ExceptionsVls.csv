@@ -1,4 +1,4 @@
-Instruction,Type,RV32,RV64,EFFEW8,EFFEW16,EFFEW32,EFFEW64,cp_exceptionsv_LS,cp_exceptionsv_ffLS,cp_exceptionsv_address_fault,cp_exceptionsv_index_eew16,cp_exceptionsv_index_eew32,cp_exceptionsv_index_eew64,cp_exceptionsv_indexed,cp_vill,cp_vstart,cp_vstart_gt_vl
+Instruction,Type,RV32,RV64,EFFEW8,EFFEW16,EFFEW32,EFFEW64,cp_exceptionsv_LS,cp_exceptionsv_ffLS,cp_exceptionsv_address_fault,cp_exceptionsv_index_eew16,cp_exceptionsv_index_eew32,cp_exceptionsv_index_eew64,cp_exceptionsv_indexed,cp_vill,cp_vstart,cp_vstart_gt_vl,cp_exceptionsv_masked_no_access
 vle8.v,VLUS,x,x,x,x,x,x,x,,x,,,,,x,x,x
 vle16.v,VLUS,x,x,x,x,x,x,x,,x,,,,,x,x,x
 vle32.v,VLUS,x,x,x,x,x,x,x,,x,,,,,x,x,x
@@ -65,7 +65,7 @@ vlseg8e32ff.v,VLSEGFF,x,x,x,x,x,x,x,x,x,,,,,x,x,x
 vlseg8e64ff.v,VLSEGFF,x,x,x,x,x,x,x,x,x,,,,,x,x,x
 vlse8.v,VLS,x,x,x,x,x,x,x,,x,,,,,x,x,x
 vlse16.v,VLS,x,x,x,x,x,x,x,,x,,,,,x,x,x
-vlse32.v,VLS,x,x,x,x,x,x,x,,x,,,,,x,x,x
+vlse32.v,VLS,x,x,x,x,x,x,x,,x,,,,,x,x,x,x
 vlse64.v,VLS,x,x,x,x,x,x,x,,x,,,,,x,x,x
 vlsseg2e8.v,VLSSEG,x,x,x,x,x,x,x,,x,,,,,x,x,x
 vlsseg2e16.v,VLSSEG,x,x,x,x,x,x,x,,x,,,,,x,x,x

@@ -645,7 +645,9 @@ if __name__ == '__main__':
             f = pathlib.Path(tempfname).open("w")
             line = "///////////////////////////////////////////\n"
             f.write(line)
-            line = "// "+fname+ "\n// " + author + "\n"
+            # Keep the header portable: generated files may be checked in, so
+            # record the repo-relative path instead of the build machine path.
+            line = "// " + os.path.relpath(fname, ARCH_VERIF) + "\n// " + author + "\n"
             f.write(line)
 
             # insert generic header
