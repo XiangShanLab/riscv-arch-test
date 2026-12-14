@@ -1735,6 +1735,30 @@ def _generate_push_pop(test_data: TestData) -> list[str]:
         ]
         lines.extend(zcmop_only(push.compressed or pop.compressed, case))
 
+    # Seed independently of SSPUSH so a matching push/pop bug cannot hide a bad pop address.
+    for pop in POP_FORMS:
+        for value_name, value in (("zeros", "0"), ("ones", "-1"), ("pattern", "0x5A5A5A5A")):
+            case = [
+                f"LI(x{addr_reg}, {ssp_top})",
+                f"LI(x{rd_reg}, {value})",
+                "#if __riscv_xlen == 64",
+                f"ssamoswap.d x0, x{rd_reg}, (x{addr_reg})",
+                "#else",
+                f"ssamoswap.w x0, x{rd_reg}, (x{addr_reg})",
+                "#endif",
+                f"csrw ssp, x{addr_reg}",
+                f"LI({pop.link_reg}, {value})",
+                test_data.add_testcase(f"{pop.name}_independent_{value_name}", "cp_sspopchk_match", _CG_U),
+                *ss_instr(pop),
+                f"csrr x{rd_reg}, ssp",
+                write_sigupd(rd_reg, test_data),
+                f"mv x{rd_reg}, {pop.link_reg}",
+                write_sigupd(rd_reg, test_data),
+                f"LREG x{rd_reg}, 0(x{addr_reg})",
+                write_sigupd(rd_reg, test_data),
+            ]
+            lines.extend(zcmop_only(pop.compressed, case))
+
     # cp_sspopchk_mismatch -- corrupt the link register so the compare fails, including
     # values that differ from the shadow copy in exactly one bit, at each end.
     for pop in POP_FORMS:
@@ -1867,68 +1891,171 @@ def _generate_ssrdp(test_data: TestData) -> list[str]:
 
 
 def _generate_ssamoswap(test_data: TestData) -> list[str]:
-    coverpoint = "cp_ssamoswap"
+    """Exercise swaps on an enabled, translated SS page, including register aliases and adjacent data."""
     lines = _umode_prologue(test_data)
-    addr_reg, rd_reg, rs2_reg, seed_reg = test_data.int_regs.get_registers(4)
+    addr, rd, source, scratch, second_addr, second_rd = test_data.int_regs.get_registers(6)
 
-    # The loaded value's bit 31 (the sign bit RV64 SSAMOSWAP.W extends) and, on RV64, whether
-    # rs2[63:32] is non-zero, which SSAMOSWAP.W must ignore.
+    def load_value(reg: int, value: int) -> list[str]:
+        return [
+            "#if __riscv_xlen == 64",
+            f"LI(x{reg}, {hex(value)})",
+            "#else",
+            f"LI(x{reg}, {hex(value & 0xFFFFFFFF)})",
+            "#endif",
+        ]
+
+    def seed(value: int, offset: int = 8) -> list[str]:
+        # Seed with SSAMOSWAP: ordinary stores cannot write an SS page.
+        words = (
+            0xDEADC0DE,
+            0xA55AA55A,
+            value & 0xFFFFFFFF,
+            value >> 32,
+            0xC001C0DE,
+            0x5AA55AA5,
+            0x89ABCDEF,
+            0x76543210,
+        )
+        setup: list[str] = []
+        for index, word in enumerate(words):
+            setup.extend(
+                [
+                    f"LI(x{addr}, ZICFISS_VA_SS + {4 * index})",
+                    f"LI(x{scratch}, {hex(word)})",
+                    f"ssamoswap.w x0, x{scratch}, (x{addr})",
+                ]
+            )
+        setup.extend(
+            [
+                f"LI(x{scratch}, ZICFISS_VA_SS + 0x800)",
+                f"csrw ssp, x{scratch}",
+                f"LI(x{addr}, ZICFISS_VA_SS + {offset})",
+            ]
+        )
+        return setup
+
+    def testcase(name: str, coverpoint: str) -> str:
+        return test_data.add_testcase(name, coverpoint, _CG_U)
+
+    def record_memory() -> list[str]:
+        result = [
+            f"csrr x{scratch}, ssp",
+            write_sigupd(scratch, test_data),
+            f"LI(x{scratch}, ZICFISS_VA_SS)",
+        ]
+        # Both halves of every doubleword are observed, including the untouched half of a word swap.
+        for offset in range(0, 32, 4):
+            result.extend([f"lw x{second_rd}, {offset}(x{scratch})", write_sigupd(second_rd, test_data)])
+        return result
+
+    def single_swap(
+        width: SsamoswapWidth,
+        name: str,
+        coverpoint: str,
+        old: int,
+        new: int,
+        *,
+        dest: int = rd,
+        src: int = source,
+        offset: int = 8,
+        suffix: str = "",
+    ) -> list[str]:
+        return [
+            *seed(old, offset),
+            *load_value(source, new),
+            testcase(name, coverpoint),
+            f"ssamoswap.{width}{suffix} x{dest}, x{src}, (x{addr})",
+            *[write_sigupd(reg, test_data) for reg in dict.fromkeys((dest, addr, src))],
+            *record_memory(),
+        ]
+
     for width in SSAMOSWAP_WIDTHS:
         block: list[str] = []
         for msb in (0, 1):
             for upper in (0, 1):
-                name = f"ssamoswap_{width}_msb{msb}_upper{upper}"
-                case = [
-                    f"LI(x{addr_reg}, ZICFISS_VA_SS)",
-                    f"LI(x{seed_reg}, {'0x80000000' if msb else '0x7FFFFFFF'})",
-                    # Ordinary stores to an SS page raise an access fault, so a swap seeds the location.
-                    f"ssamoswap.{width} x{rd_reg}, x{seed_reg}, (x{addr_reg})",
-                    f"LI(x{rs2_reg}, {'0xAAAAAAAA12345678' if upper else '0x12345678'})",
-                    test_data.add_testcase(name, coverpoint, _CG_U),
-                    f"ssamoswap.{width} x{rd_reg}, x{rs2_reg}, (x{addr_reg})",
-                    write_sigupd(rd_reg, test_data),
-                ]
+                case = single_swap(
+                    width,
+                    f"ssamoswap_{width}_msb{msb}_upper{upper}",
+                    "cp_ssamoswap",
+                    0x1020304000000000 | (0x80000000 if msb else 0x7FFFFFFF),
+                    0xAAAAAAAA12345678 if upper else 0x12345678,
+                )
                 block.extend(rv64_only(case) if upper else case)
-        lines.extend(ssamoswap_only(width, block))
+        for name, old, new in (
+            ("zero_to_ones", 0, 0xFFFFFFFFFFFFFFFF),
+            ("ones_to_zero", 0xFFFFFFFFFFFFFFFF, 0),
+            ("mixed", 0x1020304087654321, 0xAABBCCDD10203040),
+        ):
+            block.extend(single_swap(width, f"ssamoswap_{width}_{name}", "cp_ssamoswap", old, new))
 
-    for width in SSAMOSWAP_WIDTHS:
-        block = []
-        # cp_ssamoswap_aqrl: all four ordering-bit encodings.
-        for aq, rl, suffix in ((0, 0, ""), (0, 1, ".rl"), (1, 0, ".aq"), (1, 1, ".aqrl")):
-            block.extend(
-                [
-                    f"LI(x{addr_reg}, ZICFISS_VA_SS)",
-                    f"LI(x{rs2_reg}, {hex(0x5A5A5A50 + 2 * aq + rl)})",
-                    test_data.add_testcase(f"ssamoswap_{width}_aq{aq}_rl{rl}", "cp_ssamoswap_aqrl", _CG_U),
-                    f"ssamoswap.{width}{suffix} x{rd_reg}, x{rs2_reg}, (x{addr_reg})",
-                    write_sigupd(rd_reg, test_data),
-                ]
-            )
-        # cp_ssamoswap_reg_edges: all distinct, rd=x0, rs2=x0, rd==rs1. rd records the value the
-        # previous swap stored; a load of the location records what this one stored.
-        for name, form, rd in (
-            ("distinct", f"ssamoswap.{width} x{rd_reg}, x{rs2_reg}, (x{addr_reg})", rd_reg),
-            ("rd_x0", f"ssamoswap.{width} x0, x{rs2_reg}, (x{addr_reg})", None),
-            ("rs2_x0", f"ssamoswap.{width} x{rd_reg}, x0, (x{addr_reg})", rd_reg),
-            ("rd_eq_rs1", f"ssamoswap.{width} x{addr_reg}, x{rs2_reg}, (x{addr_reg})", addr_reg),
+        for name, dest, src in (
+            ("distinct", rd, source),
+            ("rd_x0", 0, source),
+            ("rs2_x0", rd, 0),
+            ("rd_eq_rs1", addr, source),
+            ("rd_eq_rs2", source, source),
+            ("rs1_eq_rs2", rd, addr),
+            ("all_same", addr, addr),
         ):
             block.extend(
-                [
-                    f"LI(x{addr_reg}, ZICFISS_VA_SS)",
-                    f"LI(x{rs2_reg}, 0x3C3C3C3C)",
-                    test_data.add_testcase(f"ssamoswap_{width}_{name}", "cp_ssamoswap_reg_edges", _CG_U),
-                    form,
-                    *([write_sigupd(rd, test_data)] if rd is not None else []),
-                    f"LI(x{addr_reg}, ZICFISS_VA_SS)",
-                    f"l{width} x{rd_reg}, 0(x{addr_reg})   # the stored value",
-                    write_sigupd(rd_reg, test_data),
-                ]
+                single_swap(
+                    width,
+                    f"ssamoswap_{width}_{name}",
+                    "cp_ssamoswap_reg_edges",
+                    0x0123456789ABCDEF,
+                    0xAABBCCDD3C3C3C3C,
+                    dest=dest,
+                    src=src,
+                )
             )
+
+        for aq, rl, suffix in ((0, 0, ""), (0, 1, ".rl"), (1, 0, ".aq"), (1, 1, ".aqrl")):
+            block.extend(
+                single_swap(
+                    width,
+                    f"ssamoswap_{width}_aq{aq}_rl{rl}",
+                    "cp_ssamoswap_aqrl",
+                    0x1020304087654321,
+                    0xAABBCCDD10203040,
+                    suffix=suffix,
+                )
+            )
+            for same_address in (True, False):
+                block.extend(
+                    [
+                        *seed(0x1122334487654321),
+                        *load_value(source, 0x66554433CCBBAA99),
+                        *load_value(scratch, 0xFEDCBA9812345678),
+                        f"LI(x{second_addr}, ZICFISS_VA_SS + {8 if same_address else 16})",
+                        testcase(
+                            f"ssamoswap_{width}_{'same' if same_address else 'different'}_address_aq{aq}_rl{rl}",
+                            "cp_ssamoswap_sequence",
+                        ),
+                        f"ssamoswap.{width}{suffix} x{rd}, x{source}, (x{addr})",
+                        f"ssamoswap.{width}{suffix} x{second_rd}, x{scratch}, (x{second_addr})",
+                        *[write_sigupd(reg, test_data) for reg in (rd, second_rd, source, scratch, addr, second_addr)],
+                        *record_memory(),
+                    ]
+                )
         lines.extend(ssamoswap_only(width, block))
 
+    for offset in (8, 12):
+        lines.extend(
+            rv64_only(
+                single_swap(
+                    "w",
+                    f"ssamoswap_w_half{(offset - 8) // 4}",
+                    "cp_ssamoswap_word_halves",
+                    0x800000017FFFFFFF,
+                    0xFEDCBA9801234567,
+                    offset=offset,
+                )
+            )
+        )
+
+    test_data.int_regs.return_registers([addr, rd, source, scratch, second_addr, second_rd])
     lines.extend(_SATP_OFF)
-    test_data.int_regs.return_registers([addr_reg, rd_reg, rs2_reg, seed_reg])
-    return vm_section(coverpoint, "SSAMOSWAP.W/.D swap, sign-extension, ordering bits and register edges", lines)
+    return vm_section("cp_ssamoswap", "SSAMOSWAP data, register aliases and consecutive exchanges", lines)
 
 
 # ---------------------------------------------------------------------------
@@ -2137,6 +2264,8 @@ def _generate_page_access(test_data: TestData) -> list[str]:
     to the SS page raises an instruction access fault, recorded by the trap handler.
     """
     lines = _umode_prologue(test_data)
+    rx_prologue = _umode_prologue(test_data, ss_perms=XWR_PERMS["101"])
+    ss_prologue = _umode_prologue(test_data)
     addr_reg, data_reg, mxr_reg = test_data.int_regs.get_registers(3)
 
     def access(mnemonic: str, form: str, coverpoint: str, tag: str = "", read_back: bool = False) -> list[str]:
@@ -2147,19 +2276,54 @@ def _generate_page_access(test_data: TestData) -> list[str]:
             write_sigupd(data_reg, test_data),
         ]
 
-    lines.append(f"LI(x{addr_reg}, ZICFISS_VA_SS)")
-    for mnemonic in ("sb", "sh", "sw", "sd"):
-        store = [
-            f"LI(x{data_reg}, 0xDEADBEEF)",
-            *access(mnemonic, f"{mnemonic} x{data_reg}, 0(x{addr_reg})", "cp_ss_page_access_store", read_back=True),
+    def seed_slot(offset: int) -> list[str]:
+        return [
+            f"LI(x{addr_reg}, ZICFISS_VA_SS + {offset})",
+            "#if __riscv_xlen == 64",
+            f"LI(x{data_reg}, 0x80FF7F0180FF8081)",
+            f"ssamoswap.d x0, x{data_reg}, (x{addr_reg})",
+            "#else",
+            f"LI(x{data_reg}, 0x80FF8081)",
+            f"ssamoswap.w x0, x{data_reg}, (x{addr_reg})",
+            "#endif",
         ]
-        lines.extend(rv64_only(store) if mnemonic == "sd" else store)
 
-    for mxr in (0, 1):
-        lines.extend([f"LI(x{mxr_reg}, SSTATUS_MXR)", tsbi_call(f"{'csrs' if mxr else 'csrc'} sstatus, x{mxr_reg}")])
-        for mnemonic in ("lb", "lh", "lw", "lbu", "lhu", "ld", "lwu"):
-            load = access(mnemonic, f"{mnemonic} x{data_reg}, 0(x{addr_reg})", "cp_ss_page_access_load", f"_mxr{mxr}")
-            lines.extend(rv64_only(load) if mnemonic in ("ld", "lwu") else load)
+    for offset in (0, 0x400, 0xFF8):
+        for mnemonic in ("sb", "sh", "sw", "sd"):
+            store = [
+                *seed_slot(offset),
+                f"LI(x{addr_reg}, ZICFISS_VA_RW + {offset})",
+                f"SREG x{data_reg}, 0(x{addr_reg})",
+                f"LI(x{data_reg}, 0x12345678)",
+                test_data.add_testcase(f"{mnemonic}_rw_control_off{offset}", "cp_ss_page_access_store", _CG_U),
+                f"{mnemonic} x{data_reg}, 0(x{addr_reg})",
+                f"LREG x{data_reg}, 0(x{addr_reg})",
+                write_sigupd(data_reg, test_data),
+                f"LI(x{addr_reg}, ZICFISS_VA_SS + {offset})",
+                f"LI(x{data_reg}, 0x12345678)",
+                test_data.add_testcase(f"{mnemonic}_on_ss_page_off{offset}", "cp_ss_page_access_store", _CG_U),
+                f"{mnemonic} x{data_reg}, 0(x{addr_reg})",
+                write_sigupd(data_reg, test_data),
+                f"LREG x{data_reg}, 0(x{addr_reg})   # the entire slot is unchanged",
+                write_sigupd(data_reg, test_data),
+            ]
+            lines.extend(rv64_only(store) if mnemonic == "sd" else store)
+
+        lines.extend(seed_slot(offset))
+        for mxr in (0, 1):
+            lines.extend(
+                [f"LI(x{mxr_reg}, SSTATUS_MXR)", tsbi_call(f"{'csrs' if mxr else 'csrc'} sstatus, x{mxr_reg}")]
+            )
+            for mnemonic in ("lb", "lh", "lw", "lbu", "lhu", "ld", "lwu"):
+                load = access(
+                    mnemonic,
+                    f"{mnemonic} x{data_reg}, 0(x{addr_reg})",
+                    "cp_ss_page_access_load",
+                    f"_off{offset}_mxr{mxr}",
+                )
+                lines.extend(rv64_only(load) if mnemonic in ("ld", "lwu") else load)
+
+    lines.append(f"LI(x{addr_reg}, ZICFISS_VA_SS)")
 
     # Zicfiss requires Zaamo, so the ordinary AMOs are always present.
     for mnemonic in ("amoswap.w", "amoadd.w", "amoor.w", "amoswap.d", "amoadd.d"):
@@ -2230,11 +2394,34 @@ def _generate_page_access(test_data: TestData) -> list[str]:
             ),
             ".option pop",
             "#endif",
+            "#ifdef ZIFENCEI_SUPPORTED",
+            f"LI(x{addr_reg}, ZICFISS_VA_SS)",
+            f"LI(x{data_reg}, {hex(0x05500013 | (data_reg << 7))})   # addi result, x0, 0x55",
+            f"ssamoswap.w x0, x{data_reg}, (x{addr_reg})",
+            f"addi x{addr_reg}, x{addr_reg}, 4",
+            f"LI(x{data_reg}, 0x00008067)   # jalr x0, 0(ra)",
+            f"ssamoswap.w x0, x{data_reg}, (x{addr_reg})",
+            ".option push",
+            ".option arch, +zifencei",
+            "fence.i",
+            ".option pop",
+            *_SATP_OFF,
+            *rx_prologue,
+            f"LI(x{addr_reg}, ZICFISS_VA_SS)",
+            f"LI(x{data_reg}, 0)",
+            test_data.add_testcase("jalr_fetch_rx_control", "cp_ss_page_fetch", _CG_U),
+            f"jalr ra, 0(x{addr_reg})",
+            write_sigupd(data_reg, test_data),
+            *_SATP_OFF,
+            *ss_prologue,
+            "#endif",
             # Instruction fetches are implicit accesses, which an SS page does not permit: the fetch
             # raises an instruction access fault, and the handler returns to ra.
             f"LI(x{addr_reg}, ZICFISS_VA_SS)",
+            f"LI(x{data_reg}, 0)",
             test_data.add_testcase("jalr_fetch_ss_page", "cp_ss_page_fetch", _CG_U),
             f"jalr ra, 0(x{addr_reg})",
+            write_sigupd(data_reg, test_data),
             *_SATP_OFF,
         ]
     )

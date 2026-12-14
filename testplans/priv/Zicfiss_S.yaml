@@ -142,3 +142,18 @@ coverpoints:
     description: Test U, SUM, MXR bits of shadow stack page, including that these have priority over the SS access fault rule.
   - goal: "PROMOTED to its own coverpoint: cp_senvcfg_sse_rdonly0_s -- writes senvcfg.SSE from S-mode and reads back 0 while menvcfg.SSE=0. The M-mode counterpart is cp_envcfg_sse_rdonly0_senvcfg on Zicfiss_Sm."
     description: Write m0s1 to xenvcfg.SSE and read back and make sure s shows up 0.
+  - name: |-
+      cp_ssamoswap_retry
+      cp_ssamoswap_retry_complete
+    goal: Verify faulted shadow-stack swaps can restart at the same instruction after repairing permissions
+    description: |-
+      Seed an aligned shadow-stack location and adjacent sentinels, then clear PTE.V, change the leaf to read-only, or deny PMP write permission with no-access or read-only PMP entries.
+      Execute SSAMOSWAP.W and, on RV64, SSAMOSWAP.D. The standard trap handler records the first fault and returns to the observation code.
+      Record rd, rs2, rs1, ssp, the complete target doubleword and adjacent sentinels before changing the environment.
+      Repair only the PTE or PMP permission, execute SFENCE.VMA, and branch back once to the same SSAMOSWAP instruction with the original operands. Record the same state after the retry.
+      PMP cases save and restore pmpcfg0, pmpaddr0 and pmpaddr1, and require NAPOT, granularity at most 4 KiB, and two usable entries.
+    expectation: |-
+      An invalid or read-only PTE causes store/AMO page fault (cause=15); denied PMP write permission causes store/AMO access fault (cause=7).
+      The fault leaves rd, source and address registers, ssp and memory unchanged. The repaired retry returns the original memory value and stores rs2 with the instruction's width; adjacent data and ssp remain unchanged.
+      Exactly one exception occurs per case, at the instruction executed on both attempts. The bounded retry terminates after two attempts even if permission repair does not work.
+    bins: instr {SSAMOSWAP.W, SSAMOSWAP.D} x fault_class {invalid PTE, read-only PTE, PMP no-access, PMP read-only} x phase {fault, success}; fault-to-success transition for every width and fault class

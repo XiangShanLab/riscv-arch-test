@@ -176,6 +176,7 @@ normative_rule_definitions:
       [
         "{Zicfiss_U_cg}/{cp_ss_instr_target_page,cp_sspopchk_fault_priority}",
         "{Zicfiss_Sm_cg}/{cp_ss_pmp_permissions,cp_ss_satp_bare}",
+        "{Zicfiss_S_cg,Zicfiss_U_cg}/{cp_ssamoswap_retry,cp_ssamoswap_retry_complete}",
       ]
   # Should a shadow stack instruction access a page that is not designated as a shadow
   # stack page and is not marked as read-only (pte.xwr=0b001), a store/AMO access-fault
@@ -193,6 +194,7 @@ normative_rule_definitions:
       [
         "{Zicfiss_U_cg}/{cp_ss_instr_target_page}",
         "{Zicfiss_S_cg}/{cp_ss_instr_target_page_s}",
+        "{Zicfiss_S_cg,Zicfiss_U_cg}/{cp_ssamoswap_retry,cp_ssamoswap_retry_complete}",
       ]
 
   # If the virtual address in ssp is not XLEN aligned, then the SSPUSH/
@@ -374,7 +376,7 @@ normative_rule_definitions:
     # cp_ss_address_alignment_swap_s
     coverpoint:
       [
-        "{Zicfiss_U_cg}/{cp_ssamoswap,cp_ssamoswap_aqrl,cp_ssamoswap_reg_edges}",
+        "{Zicfiss_U_cg}/{cp_ssamoswap,cp_ssamoswap_aqrl,cp_ssamoswap_reg_edges,cp_ssamoswap_word_halves,cp_ssamoswap_sequence}",
         "{Zicfiss_S_cg}/{cp_ssamoswap_s}",
       ]
   # Just as for AMOs in the ext:a[] extension, insn:ssamoswap.w[] or insn:ssamoswap.d[]
@@ -397,7 +399,7 @@ normative_rule_definitions:
     # cp_ss_address_alignment_swap_s
     coverpoint:
       [
-        "{Zicfiss_U_cg}/{cp_ssamoswap,cp_ssamoswap_aqrl,cp_ssamoswap_reg_edges}",
+        "{Zicfiss_U_cg}/{cp_ssamoswap,cp_ssamoswap_aqrl,cp_ssamoswap_reg_edges,cp_ssamoswap_word_halves,cp_ssamoswap_sequence}",
         "{Zicfiss_S_cg}/{cp_ssamoswap_s}",
       ]
 

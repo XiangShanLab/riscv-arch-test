@@ -323,6 +323,49 @@ covergroup Zicfiss_S_cg with function sample(ins_t ins);
     `endif
     cp_ss_page_access_store_misaligned_s: cross priv_mode_s, ordinary_storeops, store_addr_lsb, pte_ss_page;
 
+    // Retry cases use distinct locations for the initial translation or PMP fault.
+    swap_retry_address: coverpoint ins.current.rs1_val[11:0] {
+        bins invalid = {12'h100};
+        bins readonly = {12'h200};
+        `ifdef ZICFISS_PMP_TEST
+            bins pmp_none = {12'h300};
+            bins pmp_read = {12'h400};
+        `endif
+    }
+    swap_retry_phase: coverpoint ins.current.trap iff
+        (ins.current.insn[11:7] != 0 &&
+         (!ins.current.trap ||
+          (ins.current.csr_wb[CSR_SCAUSE] &&
+           get_csr_field(ins.hart, ins.issue, `SAMPLE_AFTER, CSR_SCAUSE, "code") ==
+               (ins.current.rs1_val[10:8] < 3 ? 15 : 7)))) {
+        bins success = {0};
+        bins fault = {1};
+    }
+    swap_retry_transition: coverpoint {ins.current.trap, ins.current.rs1_val[10:8], ins.current.insn[12]} iff
+        ((ins.current.insn & 32'hf800607f) == 32'h4800202f && ins.current.insn[11:7] != 0 &&
+         ins.current.rs1_val[7:0] == 0 &&
+         (!ins.current.trap ||
+          (ins.current.csr_wb[CSR_SCAUSE] &&
+           get_csr_field(ins.hart, ins.issue, `SAMPLE_AFTER, CSR_SCAUSE, "code") ==
+               (ins.current.rs1_val[10:8] < 3 ? 15 : 7)))) {
+        bins invalid_w = (5'b10010 => 5'b00010);
+        bins readonly_w = (5'b10100 => 5'b00100);
+        `ifdef UDB_MXLEN_64
+            bins invalid_d = (5'b10011 => 5'b00011);
+            bins readonly_d = (5'b10101 => 5'b00101);
+        `endif
+        `ifdef ZICFISS_PMP_TEST
+            bins pmp_none_w = (5'b10110 => 5'b00110);
+            bins pmp_read_w = (5'b11000 => 5'b01000);
+            `ifdef UDB_MXLEN_64
+                bins pmp_none_d = (5'b10111 => 5'b00111);
+                bins pmp_read_d = (5'b11001 => 5'b01001);
+            `endif
+        `endif
+    }
+    cp_ssamoswap_retry: cross priv_mode_s, ssamoswap_instr, swap_retry_address, swap_retry_phase;
+    cp_ssamoswap_retry_complete: cross priv_mode_s, swap_retry_transition;
+
 endgroup
 `endif
 
@@ -379,6 +422,8 @@ covergroup Zicfiss_U_cg with function sample(ins_t ins);
     // at least once so the "upper bits ignored" case is actually exercised.
     `ifdef UDB_MXLEN_64
         swap_rs2_upper: coverpoint (|ins.current.rs2_val[63:32]) {}
+        swap_word_half: coverpoint ins.current.rs1_val[2] iff
+            ((ins.current.insn & 32'hf800707f) == 32'h4800202f) {}
     `endif
 
     // AMO ordering bits: aq is insn[26], rl is insn[25].
@@ -391,11 +436,27 @@ covergroup Zicfiss_U_cg with function sample(ins_t ins);
     // rd is insn[11:7], rs1 insn[19:15], rs2 insn[24:20].
     swap_reg_edge: coverpoint {ins.current.insn[11:7] == 5'd0,
                                ins.current.insn[24:20] == 5'd0,
-                               ins.current.insn[11:7] == ins.current.insn[19:15]} {
-        bins all_distinct = {3'b000};
-        bins rd_eq_rs1    = {3'b001};
-        bins rs2_x0       = {3'b010};
-        bins rd_x0        = {3'b100};
+                               ins.current.insn[11:7] == ins.current.insn[19:15],
+                               ins.current.insn[11:7] == ins.current.insn[24:20],
+                               ins.current.insn[19:15] == ins.current.insn[24:20]} {
+        bins all_distinct = {5'b00000};
+        bins rd_eq_rs1    = {5'b00100};
+        bins rd_eq_rs2    = {5'b00010};
+        bins rs1_eq_rs2   = {5'b00001};
+        bins all_same    = {5'b00111};
+        bins rs2_x0       = {5'b01000};
+        bins rd_x0        = {5'b10000};
+    }
+    swap_sequence_width: coverpoint ins.current.insn iff
+        ((ins.prev.insn & 32'hf800707f) == (ins.current.insn & 32'hf800707f)) {
+        wildcard bins word = {SSAMOSWAP_W};
+        `ifdef UDB_MXLEN_64
+            wildcard bins doubleword = {SSAMOSWAP_D};
+        `endif
+    }
+    swap_sequence_address: coverpoint (ins.current.rs1_val == ins.prev.rs1_val) {
+        bins different_address = {0};
+        bins same_address = {1};
     }
 
     // ── Enable-chain (SSE) building blocks ────────────────────────────────
@@ -448,6 +509,11 @@ covergroup Zicfiss_U_cg with function sample(ins_t ins);
     }
 
     // ── Non-SS accessors of an SS page ────────────────────────────────────
+    ordinary_page_offset: coverpoint ins.current.eff_addr[11:0] {
+        bins page_base = {12'h000};
+        bins page_middle = {12'h400};
+        bins page_end = {12'hFF8};
+    }
     ordinary_loadops: coverpoint ins.current.insn {
         wildcard bins lb  = {LB};
         wildcard bins lh  = {LH};
@@ -569,6 +635,10 @@ covergroup Zicfiss_U_cg with function sample(ins_t ins);
     `endif
     cp_ssamoswap_aqrl:             cross priv_mode_u, ssamoswap_instr, pte_ss_page, swap_aqrl;
     cp_ssamoswap_reg_edges:        cross priv_mode_u, ssamoswap_instr, pte_ss_page, swap_reg_edge;
+    `ifdef UDB_MXLEN_64
+        cp_ssamoswap_word_halves:  cross priv_mode_u, pte_ss_page, swap_word_half;
+    `endif
+    cp_ssamoswap_sequence: cross priv_mode_u, swap_sequence_width, pte_ss_page, swap_sequence_address, swap_aqrl;
 
     // Alignment
     cp_ss_address_alignment_ssp:   cross priv_mode_u, ss_push_instr, pte_ss_page, ssp_LSBs;
@@ -598,8 +668,8 @@ covergroup Zicfiss_U_cg with function sample(ins_t ins);
         // is implementation-defined, and no UDB parameter yet says which behavior a DUT has.
         cp_ss_non_idempotent:      cross priv_mode_u, ss_mem_instr, pte_ss_page, pte_pbmt, menvcfg_pbmte;
     `endif
-    cp_ss_page_access_store:       cross priv_mode_u, ordinary_storeops, pte_ss_page;
-    cp_ss_page_access_load:        cross priv_mode_u, ordinary_loadops, pte_ss_page, sstatus_mxr;
+    cp_ss_page_access_store:       cross priv_mode_u, ordinary_storeops, pte_ss_page, ordinary_page_offset;
+    cp_ss_page_access_load:        cross priv_mode_u, ordinary_loadops, pte_ss_page, sstatus_mxr, ordinary_page_offset;
     cp_ss_page_access_amo:         cross priv_mode_u, ordinary_amoops, pte_ss_page;
     `ifdef ZICBOM_SUPPORTED
         cp_ss_page_access_cbo:     cross priv_mode_u, cbo_ops, pte_ss_page;
@@ -640,6 +710,49 @@ covergroup Zicfiss_U_cg with function sample(ins_t ins);
         cp_ss_unused_mop_c: cross priv_mode_u, mop_c;
     `endif
     cp_ss_page_access_store_misaligned: cross priv_mode_u, ordinary_storeops, store_addr_lsb, pte_ss_page;
+
+    // Retry cases use distinct locations for the initial translation or PMP fault.
+    swap_retry_address: coverpoint ins.current.rs1_val[11:0] {
+        bins invalid = {12'h100};
+        bins readonly = {12'h200};
+        `ifdef ZICFISS_PMP_TEST
+            bins pmp_none = {12'h300};
+            bins pmp_read = {12'h400};
+        `endif
+    }
+    swap_retry_phase: coverpoint ins.current.trap iff
+        (ins.current.insn[11:7] != 0 &&
+         (!ins.current.trap ||
+          (ins.current.csr_wb[CSR_SCAUSE] &&
+           get_csr_field(ins.hart, ins.issue, `SAMPLE_AFTER, CSR_SCAUSE, "code") ==
+               (ins.current.rs1_val[10:8] < 3 ? 15 : 7)))) {
+        bins success = {0};
+        bins fault = {1};
+    }
+    swap_retry_transition: coverpoint {ins.current.trap, ins.current.rs1_val[10:8], ins.current.insn[12]} iff
+        ((ins.current.insn & 32'hf800607f) == 32'h4800202f && ins.current.insn[11:7] != 0 &&
+         ins.current.rs1_val[7:0] == 0 &&
+         (!ins.current.trap ||
+          (ins.current.csr_wb[CSR_SCAUSE] &&
+           get_csr_field(ins.hart, ins.issue, `SAMPLE_AFTER, CSR_SCAUSE, "code") ==
+               (ins.current.rs1_val[10:8] < 3 ? 15 : 7)))) {
+        bins invalid_w = (5'b10010 => 5'b00010);
+        bins readonly_w = (5'b10100 => 5'b00100);
+        `ifdef UDB_MXLEN_64
+            bins invalid_d = (5'b10011 => 5'b00011);
+            bins readonly_d = (5'b10101 => 5'b00101);
+        `endif
+        `ifdef ZICFISS_PMP_TEST
+            bins pmp_none_w = (5'b10110 => 5'b00110);
+            bins pmp_read_w = (5'b11000 => 5'b01000);
+            `ifdef UDB_MXLEN_64
+                bins pmp_none_d = (5'b10111 => 5'b00111);
+                bins pmp_read_d = (5'b11001 => 5'b01001);
+            `endif
+        `endif
+    }
+    cp_ssamoswap_retry: cross priv_mode_u, ssamoswap_instr, swap_retry_address, swap_retry_phase;
+    cp_ssamoswap_retry_complete: cross priv_mode_u, swap_retry_transition;
 
 endgroup
 `endif
