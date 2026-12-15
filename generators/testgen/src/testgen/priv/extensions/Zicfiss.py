@@ -180,6 +180,47 @@ def unused_mop_cases(test_data: TestData, suffix: str, cg: str) -> list[str]:
     return lines
 
 
+def independent_pop_cases(test_data: TestData, coverpoint: str, cg: str) -> list[str]:
+    """Preload an SS slot without SSPUSH and check that a matching pop only advances ssp."""
+    addr_reg, rd_reg = test_data.int_regs.get_registers(2)
+    lines: list[str] = []
+    for pop in POP_FORMS:
+        for name, value, slot in (
+            ("zeros", "0", 1),
+            ("ones", "-1", 2),
+            ("pattern", "0x0123456789ABCDEF", 1),
+            ("sign", "(1 << (__riscv_xlen - 1))", 2),
+            ("bit32", "0x100000000", 1),
+            ("low32", "0xFFFFFFFF", 2),
+            ("alt_a", "0xAAAAAAAAAAAAAAAA", 1),
+            ("alt_5", "0x5555555555555555", 2),
+        ):
+            case = [
+                f"LI(x{addr_reg}, ZICFISS_VA_SS + 0x800 - {slot} * REGWIDTH)",
+                f"LI(x{rd_reg}, {value})",
+                "#if __riscv_xlen == 64",
+                f"ssamoswap.d x0, x{rd_reg}, (x{addr_reg})",
+                "#else",
+                f"ssamoswap.w x0, x{rd_reg}, (x{addr_reg})",
+                "#endif",
+                f"csrw ssp, x{addr_reg}",
+                f"LI({pop.link_reg}, {value})",
+                test_data.add_testcase(f"{pop.name}_preloaded_{name}", coverpoint, cg),
+                *ss_instr(pop),
+                f"mv x{rd_reg}, {pop.link_reg}",
+                write_sigupd(rd_reg, test_data),
+                f"csrr x{rd_reg}, ssp",
+                write_sigupd(rd_reg, test_data),
+                f"LREG x{rd_reg}, 0(x{addr_reg})",
+                write_sigupd(rd_reg, test_data),
+            ]
+            if name in ("bit32", "low32"):
+                case = rv64_only(case)
+            lines.extend(zcmop_only(pop.compressed, case))
+    test_data.int_regs.return_registers([addr_reg, rd_reg])
+    return lines
+
+
 def misaligned_store_cases(test_data: TestData, coverpoint: str, cg: str) -> list[str]:
     """Ordinary stores to an SS page at every low-address-bit value.
 
@@ -1268,6 +1309,8 @@ def _generate_instr_s(test_data: TestData) -> list[str]:
         ]
         lines.extend(zcmop_only(push.compressed or pop.compressed, case))
 
+    lines.extend(independent_pop_cases(test_data, "cp_sspopchk_match_s", _CG_S))
+
     for pop in POP_FORMS:
         case = [
             f"LI(x{addr_reg}, {ssp_top})",
@@ -1734,6 +1777,8 @@ def _generate_push_pop(test_data: TestData) -> list[str]:
             write_sigupd(rd_reg, test_data),
         ]
         lines.extend(zcmop_only(push.compressed or pop.compressed, case))
+
+    lines.extend(independent_pop_cases(test_data, "cp_sspopchk_match", _CG_U))
 
     # cp_sspopchk_mismatch -- corrupt the link register so the compare fails, including
     # values that differ from the shadow copy in exactly one bit, at each end.
