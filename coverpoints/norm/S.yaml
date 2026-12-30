@@ -377,7 +377,8 @@ normative_rule_definitions:
   - name: stval_op_load_store_fault
     coverpoint:
       [
-        "TODO: write coverpoints for misaligned loads that wrap PMA/PMP/page boundaries to cause faults on upper part of access",
+        "Sv_Exceptions_cg/cp_misaligned_{load,store}_af_{s,u}",
+        "TODO: misaligned accesses across PMA/PMP boundaries within a page",
       ]
 
   # If stval is written with a nonzero value when an instruction access-fault,

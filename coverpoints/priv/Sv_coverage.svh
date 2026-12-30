@@ -1236,6 +1236,75 @@ covergroup Sv_Exceptions_cg with function sample(ins_t ins);
     cp_load_page_fault_u:            cross priv_mode_u, load_page_fault;
     cp_store_page_fault_u:           cross priv_mode_u, store_page_fault;
 
+    // satp.mode for coverage of SV32, SV39, SV48 & SV57
+    `ifdef UDB_MXLEN_64
+        mode: coverpoint get_csr_field(ins.hart, ins.issue, `SAMPLE_AFTER, CSR_SATP, "mode")[3:0] {
+            `ifdef SV57_SUPPORTED
+                bins sv57 = {4'b1010};
+            `endif
+            `ifdef SV48_SUPPORTED
+                bins sv48 = {4'b1001};
+            `endif
+            `ifdef SV39_SUPPORTED
+                bins sv39 = {4'b1000};
+            `endif
+        }
+    `else
+        mode: coverpoint get_csr_field(ins.hart, ins.issue, `SAMPLE_AFTER, CSR_SATP, "mode")[0] {
+            bins sv32 = {1'b1};
+        }
+    `endif
+
+    `ifdef UDB_MISALIGNED_LDST
+        // A halfword at offset 0xFFF has just one byte in the faulting page.
+        `ifdef RVMODEL_ACCESS_FAULT_ADDRESS_LOAD
+            `ifdef UDB_MEDELEG_DELEGATABLE_5
+                `ifdef UDB_REPORT_VA_IN_STVAL_ON_LOAD_ACCESS_FAULT
+                    `define SV_LOAD_AF_REPORTS_VA
+                `endif
+            `elsif UDB_REPORT_VA_IN_MTVAL_ON_LOAD_ACCESS_FAULT
+                `define SV_LOAD_AF_REPORTS_VA
+            `endif
+            straddle_load_af: coverpoint (get_csr_val(ins.hart, ins.issue, `SAMPLE_AFTER, ins.current.csr_wb[CSR_MCAUSE] ? CSR_MTVAL : CSR_STVAL) ==
+                `ifdef SV_LOAD_AF_REPORTS_VA
+                    (ins.current.rs1_val + ins.current.imm + 1))
+                `else
+                    0)
+                `endif
+                iff (ins.current.insn ==? LH && ((ins.current.rs1_val + ins.current.imm) & 'hFFF) == 'hFFF &&
+                     ((ins.current.csr_wb[CSR_SCAUSE] && get_csr_val(ins.hart, ins.issue, `SAMPLE_AFTER, CSR_SCAUSE) == 5) ||
+                      (ins.current.csr_wb[CSR_MCAUSE] && get_csr_val(ins.hart, ins.issue, `SAMPLE_AFTER, CSR_MCAUSE) == 5))) {
+                bins correct_tval = {1};
+            }
+            `undef SV_LOAD_AF_REPORTS_VA
+            cp_misaligned_load_af_s: cross priv_mode_s, straddle_load_af, mode;
+            cp_misaligned_load_af_u: cross priv_mode_u, straddle_load_af, mode;
+        `endif
+        `ifdef RVMODEL_ACCESS_FAULT_ADDRESS_STORE
+            `ifdef UDB_MEDELEG_DELEGATABLE_7
+                `ifdef UDB_REPORT_VA_IN_STVAL_ON_STORE_AMO_ACCESS_FAULT
+                    `define SV_STORE_AF_REPORTS_VA
+                `endif
+            `elsif UDB_REPORT_VA_IN_MTVAL_ON_STORE_AMO_ACCESS_FAULT
+                `define SV_STORE_AF_REPORTS_VA
+            `endif
+            straddle_store_af: coverpoint (get_csr_val(ins.hart, ins.issue, `SAMPLE_AFTER, ins.current.csr_wb[CSR_MCAUSE] ? CSR_MTVAL : CSR_STVAL) ==
+                `ifdef SV_STORE_AF_REPORTS_VA
+                    (ins.current.rs1_val + ins.current.imm + 1))
+                `else
+                    0)
+                `endif
+                iff (ins.current.insn ==? SH && ((ins.current.rs1_val + ins.current.imm) & 'hFFF) == 'hFFF &&
+                     ((ins.current.csr_wb[CSR_SCAUSE] && get_csr_val(ins.hart, ins.issue, `SAMPLE_AFTER, CSR_SCAUSE) == 7) ||
+                      (ins.current.csr_wb[CSR_MCAUSE] && get_csr_val(ins.hart, ins.issue, `SAMPLE_AFTER, CSR_MCAUSE) == 7))) {
+                bins correct_tval = {1};
+            }
+            `undef SV_STORE_AF_REPORTS_VA
+            cp_misaligned_store_af_s: cross priv_mode_s, straddle_store_af, mode;
+            cp_misaligned_store_af_u: cross priv_mode_u, straddle_store_af, mode;
+        `endif
+    `endif
+
     // Access fault coverpoints
     `ifdef RVMODEL_ACCESS_FAULT_ADDRESS_LOAD
         // Accesses land at an offset into the faulting region, which is at least 128 bytes

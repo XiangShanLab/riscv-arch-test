@@ -15,7 +15,7 @@ from testgen.asm.helpers import comment_banner, load_constant, write_sigupd
 from testgen.asm.tsbi import tsbi_call
 from testgen.data.state import TestData
 from testgen.data.test_chunk import TestChunk, trap_sigupd_count
-from testgen.priv.extensions.sv.access import Crosses, add_rwx_test, cross_names
+from testgen.priv.extensions.sv.access import Crosses, add_rwx_test, cross_names, mode_switch
 from testgen.priv.extensions.sv.assembly import VA_ONES_DATA, VA_ZEROS_DATA
 from testgen.priv.extensions.sv.generate import SvRegs, begin_sv_test, end_sv_test, keep_image_mapped, sv_data
 from testgen.priv.extensions.sv.page_tables import (
@@ -26,6 +26,7 @@ from testgen.priv.extensions.sv.page_tables import (
     PteExpression,
     PteFlags,
     SvMode,
+    create_leaf_pte,
     create_page_mapping,
 )
 from testgen.priv.registry import add_priv_test_generator
@@ -1182,6 +1183,50 @@ def _t_satp_access(test_data: TestData, test_chunks: list[TestChunk], sv: SvMode
     test_chunks.append(test_data.end_test_chunk())
 
 
+def _t_load_store_straddle_af(test_data: TestData, test_chunks: list[TestChunk], sv: SvMode) -> None:
+    """Only the second byte of the halfword faults, so its virtual address is independent of split order."""
+    boundary = int(sv.data_va, 16) + 0x1000
+    for mode in ("Smode", "Umode"):
+        regs = SvRegs.allocate(test_data)
+        flags = PteFlags(user=mode == "Umode")
+        enter, leave = mode_switch(mode, "Smode")
+        accesses = (("load", "lh", regs.load), ("store", "sh", regs.value))
+        crosses = {op: f"cp_misaligned_{op}_af_{mode[0].lower()}" for op, _, _ in accesses}
+        chunk = begin_sv_test(
+            test_data,
+            regs,
+            sv,
+            mode,
+            f"{sv.name}_load_store_af_straddle_{mode}",
+            coverpoint=", ".join(crosses.values()),
+            va_defs=(("va_data", sv.data_va), ("va_next", f"{boundary:#x}")),
+        )
+        chunk.code.append("#ifdef UDB_MISALIGNED_LDST")
+        for op, instruction, operand in accesses:
+            macro = f"RVMODEL_ACCESS_FAULT_ADDRESS_{op.upper()}"
+            chunk.code.extend(
+                [
+                    f"#if defined({macro}) && (({macro} & 0xfff) == 0)",
+                    *create_page_mapping(sv, leaf_level=0, leaf_flags=flags),
+                    create_leaf_pte(sv, level=0, flags=flags, virtual_address="va_next", physical_address=macro),
+                    "sfence.vma",
+                    *enter,
+                    f"LI(x{regs.addr}, {boundary - 1:#x})",
+                    test_data.add_testcase(f"{instruction}_next_page", crosses[op], "Sv_Exceptions_cg"),
+                    f"{instruction} x{operand}, 0(x{regs.addr})",
+                    "nop",
+                    *leave,
+                    f"#endif // {macro}",
+                ]
+            )
+        chunk.code.append("#endif // UDB_MISALIGNED_LDST")
+        # Reserve the next physical byte in RAM so the faulting page cannot follow the first page.
+        data = ".p2align 12\nrvtest_data_1:\n  .zero 4096 + 1"
+        chunk.raw_data.extend(sv_data(sv, regs, (0,), data_region_body=data))
+        chunk.trap_sigupd_count = trap_sigupd_count(len(accesses))
+        test_chunks.append(end_sv_test(test_data, regs))
+
+
 def _make_sv(test_data: TestData, sv: SvMode) -> list[TestChunk]:
     test_chunks: list[TestChunk] = []
     _t_invalid_pte(test_data, test_chunks, sv)
@@ -1200,6 +1245,7 @@ def _make_sv(test_data: TestData, sv: SvMode) -> list[TestChunk]:
     _t_va_all(test_data, test_chunks, sv)
     _t_satp_access(test_data, test_chunks, sv)
     _t_nleaf_pte_reserved(test_data, test_chunks, sv)
+    _t_load_store_straddle_af(test_data, test_chunks, sv)
     return test_chunks
 
 

@@ -3,6 +3,16 @@ suite: Sv_Exceptions
 description: |
   The following coverpoints should be exercised in supervisor mode
 coverpoints:
+  - name: cp_misaligned_load_af_s
+    goal: S-mode load access fault on the second byte of a misaligned halfword
+    description: "With MISALIGNED_LDST and a 4 KiB-aligned RVMODEL_ACCESS_FAULT_ADDRESS_LOAD, map adjacent virtual pages to normal memory and the non-adjacent faulting physical page. Both leaf PTEs allow the access. Execute lh at offset 0xFFF."
+    expectation: Access fault (cause 5). The reported fault address is the next virtual page boundary, or zero if the hart does not report an address.
+    bins: One per supported Sv mode
+  - name: cp_misaligned_store_af_s
+    goal: S-mode store access fault on the second byte of a misaligned halfword
+    description: "With MISALIGNED_LDST and a 4 KiB-aligned RVMODEL_ACCESS_FAULT_ADDRESS_STORE, map adjacent virtual pages to normal memory and the non-adjacent faulting physical page. Both leaf PTEs allow the access. Execute sh at offset 0xFFF."
+    expectation: Access fault (cause 7). The reported fault address is the next virtual page boundary, or zero if the hart does not report an address.
+    bins: One per supported Sv mode
   - name: cp_instr_page_fault_s
     goal: Instruction Page Fault
     description: jump to address that causes instruction page fault
@@ -43,6 +53,16 @@ coverpoints:
       See cp_misaligned_load_page_fault_s about possible MTVAL outcomes.
     bins: 2 bins
   - heading: The following coverpoints should be exercised in user mode
+  - name: cp_misaligned_load_af_u
+    goal: U-mode load access fault on the second byte of a misaligned halfword
+    description: "With MISALIGNED_LDST and a 4 KiB-aligned RVMODEL_ACCESS_FAULT_ADDRESS_LOAD, map adjacent virtual pages to normal memory and the non-adjacent faulting physical page. Both leaf PTEs allow the access. Execute lh at offset 0xFFF."
+    expectation: Access fault (cause 5). The reported fault address is the next virtual page boundary, or zero if the hart does not report an address.
+    bins: One per supported Sv mode
+  - name: cp_misaligned_store_af_u
+    goal: U-mode store access fault on the second byte of a misaligned halfword
+    description: "With MISALIGNED_LDST and a 4 KiB-aligned RVMODEL_ACCESS_FAULT_ADDRESS_STORE, map adjacent virtual pages to normal memory and the non-adjacent faulting physical page. Both leaf PTEs allow the access. Execute sh at offset 0xFFF."
+    expectation: Access fault (cause 7). The reported fault address is the next virtual page boundary, or zero if the hart does not report an address.
+    bins: One per supported Sv mode
   - name: cp_instr_page_fault_u
     goal: Instruction Page Fault
     description: jump to address that causes instruction page fault
